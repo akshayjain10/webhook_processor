@@ -1,0 +1,79 @@
+name: webhook
+
+x-backend-env: &backend-env
+  DATABASE_URL: postgres://postgres:postgres@db:5432/webhooks
+  MAX_ATTEMPTS: ${MAX_ATTEMPTS:-5}
+  RETRY_BASE_DELAY_MS: ${RETRY_BASE_DELAY_MS:-1000}
+  RETRY_MAX_DELAY_MS: ${RETRY_MAX_DELAY_MS:-30000}
+  LEASE_MS: ${LEASE_MS:-10000}
+  WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-5}
+
+x-backend: &backend
+  build: ./backend
+  init: true
+  restart: unless-stopped
+  depends_on:
+    db:
+      condition: service_healthy
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: webhooks
+    ports:
+      - '127.0.0.1:5433:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-h', '127.0.0.1', '-U', 'postgres', '-d', 'webhooks']
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  api:
+    <<: *backend
+    command: ['node', 'dist/main.js']
+    environment: *backend-env
+    ports:
+      - '127.0.0.1:3001:3001'
+
+  worker-1:
+    <<: *backend
+    container_name: webhook-worker-1
+    command: ['node', 'dist/worker.js']
+    environment:
+      <<: *backend-env
+      WORKER_ID: worker-1
+
+  worker-2:
+    <<: *backend
+    container_name: webhook-worker-2
+    command: ['node', 'dist/worker.js']
+    environment:
+      <<: *backend-env
+      WORKER_ID: worker-2
+
+  frontend:
+    build: ./frontend
+    init: true
+    restart: unless-stopped
+    ports:
+      - '127.0.0.1:3000:3000'
+    depends_on:
+      - api
+
+  # Only runs when asked: docker compose run --rm tests
+  tests:
+    build: ./backend
+    profiles: [test]
+    command: ['npm', 'test']
+    environment:
+      TEST_DATABASE_URL: postgres://postgres:postgres@db:5432/webhooks_test
+    depends_on:
+      db:
+        condition: service_healthy
+
+volumes:
+  pgdata:
